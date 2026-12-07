@@ -1,11 +1,12 @@
 # ADB SMS/MMS Tools
 
-Two small Python scripts for **sending SMS** and **reading SMS/MMS** over **ADB** using Android’s built-in `content` provider and UI automation (`uiautomator dump`).
+Two small Python scripts for **sending SMS** and **reading SMS/MMS** over **ADB**, using Android's built-in `content` providers and UI automation (`uiautomator dump`). No Python packages to install; both scripts use the standard library only.
 
-- `send_sms.py` — launches a Messages compose intent and taps **Send**.
-- `read_sms.py` — queries `content://sms` + `content://mms-sms/conversations` and returns JSON with bodies, addresses, and (optionally) MMS attachments.
+- `send_sms.py`: opens a Messages compose screen with an intent and taps **Send**.
+- `read_sms.py`: queries `content://sms` and `content://mms` and prints JSON with bodies, addresses and (optionally) MMS attachment info.
+- `SKILL.md`: an agent skill wrapper that tells an AI agent how to call the two scripts (polling with `--latest-timestamp`, reading, sending).
 
-> These scripts assume you have permission to use ADB on the device (USB debugging / wireless debugging) and that the device’s messaging stack exposes the standard Telephony providers.
+> These scripts assume you have permission to use ADB on the device (USB debugging or wireless debugging) and that the device's messaging stack exposes the standard Telephony providers.
 
 ---
 
@@ -14,12 +15,12 @@ Two small Python scripts for **sending SMS** and **reading SMS/MMS** over **ADB*
 On the host:
 
 - Python 3.8+
-- `adb` (Android platform-tools) available in `PATH`
+- `adb` (Android platform-tools) on your `PATH`
 
 On the device:
 
-- USB debugging or Wireless debugging enabled
-- A Messages app that responds to the `smsto:` intent (most do)
+- USB debugging or Wireless debugging enabled, and this computer authorized
+- For sending: Google Messages. `send_sms.py` finds the Send button by Google Messages' own resource id (`Compose:Draft:Send`) or the "Send message" accessibility label, so other messaging apps will likely time out.
 
 ---
 
@@ -31,15 +32,17 @@ List devices:
 adb devices -l
 ```
 
-When more than one device is listed, **always** pass `--serial`.
+When more than one device is listed, **always** pass `--serial`. With exactly one device, `--serial` is optional.
+
+The scripts are executable on macOS/Linux (`./send_sms.py ...`). You can also run them as `python3 send_sms.py ...`, or `py -3 send_sms.py ...` on Windows.
 
 ---
 
 ## send_sms.py
 
-Send a message by launching compose UI and tapping the Send button discovered via `uiautomator dump`.
+Sends a message by opening the compose UI and tapping the Send button it finds with `uiautomator dump`.
 
-### Send Usage
+### Send usage
 
 ```bash
 ./send_sms.py --serial <ADB_SERIAL> --to <E164_NUMBER> --body "<message text>"
@@ -48,65 +51,67 @@ Send a message by launching compose UI and tapping the Send button discovered vi
 #### Options
 
 - `--serial`  
-  ADB device serial (required when multiple devices are connected).
+  ADB device serial (required when more than one device is connected).
 - `--to` *(required)*  
-  Phone number in E.164 format (example: `+18008675309`).
+  Phone number in E.164 format (example: `+15551234567`).
 - `--body` *(required)*  
-  Message body.
+  Message body. Spaces are fine.
 - `--unlock-pin`  
-  Digits-only PIN to unlock device if it’s locked.
+  Digits-only PIN to unlock the device if it's locked.
 - `--launch-wait` *(default: 1.0)*  
-  Seconds to wait after launching compose before searching for the Send button.
+  Seconds to wait after launching compose before looking for the Send button.
 - `--find-timeout` *(default: 8.0)*  
   Seconds to wait for the Send button to appear.
 - `--poll` *(default: 0.5)*  
-  Polling interval for repeated UI dumps while searching.
+  Polling interval between UI dumps while looking.
 - `--dismiss-keyboard`  
-  Sends `KEYCODE_BACK` before tapping Send (useful when the keyboard overlays Send).
+  Sends `KEYCODE_BACK` before looking for Send (useful when the keyboard covers it).
 - `--dry-run`  
-  Performs everything except the final tap on Send.
+  Does everything except the final tap on Send.
 
-### Send Examples
+On success it prints `Send success.` and exits 0. A dry run prints nothing and exits 0. If the device is locked and no `--unlock-pin` was given, it prints an error and exits 2.
+
+### Send examples
 
 Send a message:
 
 ```bash
-./send_sms.py --serial 192.168.1.67:40167 --to +18008675309 --body "Test message"
+./send_sms.py --serial <ADB_SERIAL> --to +15551234567 --body "Test message"
 ```
 
-Dry-run (verify it can find Send without sending):
+Dry run (check that it can find Send, without sending):
 
 ```bash
-./send_sms.py --serial 192.168.1.67:40167 --to +18008675309 --body "Should not send" --dry-run
+./send_sms.py --serial <ADB_SERIAL> --to +15551234567 --body "Should not send" --dry-run
 ```
 
-Unlock first (PIN shown as example):
+Unlock first (example PIN):
 
 ```bash
-./send_sms.py --serial 192.168.1.67:40167 --to +18008675309 --body "Unlocked send" --unlock-pin 1234
+./send_sms.py --serial <ADB_SERIAL> --to +15551234567 --body "Unlocked send" --unlock-pin 1234
 ```
 
-### How it works (high-level)
+### How it works
 
-1. Uses `am start` with an `smsto:` intent to open a compose window.
-2. Uses `uiautomator dump` to pull the current UI tree.
-3. Finds the Send button by resource-id/description heuristics and extracts its bounds.
-4. Taps the center of the bounds with `input tap`.
+1. If `--unlock-pin` is given: wakes the screen, swipes up to the PIN prompt, types the PIN as key events and presses Enter.
+2. Starts an `android.intent.action.SENDTO` intent with an `smsto:` URI and the body (`cmd activity start`), which opens the compose screen.
+3. Uses `uiautomator dump` to read the current UI tree.
+4. Finds the Send button by resource id or accessibility label and reads its bounds. If the screen looks locked and a PIN was given, it unlocks and tries once more.
+5. Taps the center of the bounds with `input tap`.
 
 ---
 
 ## read_sms.py
 
-Reads both SMS and MMS by querying Telephony providers via `adb shell content query`. Returns a JSON array.
+Reads SMS and MMS by querying the Telephony providers with `adb shell content query`, and prints a JSON array, newest first.
 
-- **SMS**: read directly from `content://sms` (includes `address` + `body`).
-- **MMS**: read from `content://mms`, with sender/recipient resolution via:
-  - `content://mms-sms/conversations?simple=true` (maps thread → `recipient_ids`)
-  - `content://mms-sms/canonical-addresses` (maps recipient id → address/display label)
-  - MMS text is pulled from `content://mms/part` (text parts only)
-  - MMS attachments can be listed and optionally embedded (base64) using `_data` paths.
+- **SMS**: read directly from `content://sms` (includes `address` and `body`).
+- **MMS**: read from `content://mms`, with the address resolved through:
+  - `content://mms-sms/conversations?simple=true` (thread to `recipient_ids`)
+  - `content://mms-sms/canonical-addresses` (recipient id to address)
+  - MMS text comes from the `text/plain` parts in `content://mms/part`; if there is none, the MMS subject is used.
 
-### Read Usage
+### Read usage
 
 ```bash
 ./read_sms.py --serial <ADB_SERIAL> [flags...]
@@ -114,85 +119,88 @@ Reads both SMS and MMS by querying Telephony providers via `adb shell content qu
 
 #### Output shape
 
-Each element is a dict like:
+Each element looks like this:
 
-- Common fields:
-  - `kind`: `"sms"` or `"mms"`
-  - `box`: `"inbox"` or `"sent"`
-  - `id`: provider row id
-  - `thread_id`: conversation/thread id (SMS may expose it differently; script normalizes as available)
-  - `address`: SMS sender/recipient address; for MMS resolved via canonical addresses / conversation recipient ids
-  - `read`: `0/1`
-  - `date_ms`: timestamp in milliseconds
-  - `date_iso_utc`: ISO-8601 UTC timestamp derived from `date_ms`
-  - `body`: message text
+- `kind`: `"sms"` or `"mms"`
+- `id`: provider row id
+- `thread_id`: conversation id
+- `date_ms`: timestamp in milliseconds
+- `date_iso_utc`: ISO-8601 UTC timestamp from `date_ms`
+- `box`: `"inbox"`, `"sent"`, `"draft"`, `"outbox"`, and for SMS also `"failed"` or `"queued"` (unknown values come through as `"type:N"` or `"msg_box:N"`)
+- `address`: SMS sender or recipient; for MMS, all thread recipients joined with `", "`
+- `read`: `"0"` or `"1"` (a string, as the provider returns it)
+- `body`: message text
+- `attachments`: always present; empty for SMS, and for MMS only filled when `--include-attachments` is used. Each item is `{ "ct", "part_id", "seq", "_data", "name", "cl" }`. With `--embed-attachments`, an item also gets `b64` and `b64_bytes` (the base64 data and its byte count), or `b64_error` if the file could not be read.
 
-- MMS-only fields (when present):
-  - `attachments`: list of `{ "ct": <mime>, "_data": <device path>, "name": <optional> }`
-  - `attachments_embed`: list of embedded attachment objects when `--embed-attachments` is used
-
-#### Filtering & formatting flags
+#### Filtering and formatting flags
 
 - `--latest-timestamp`  
-  Return only the timestamp of the last message (JSON with `latest_date_ms` and `latest_date_iso_utc`).
+  Print only the timestamp of the newest message, as `{"latest_date_ms": ..., "latest_date_iso_utc": ...}`. Respects `--inbox-only`; other flags are ignored.
 - `--inbox-only`  
-  Only messages where the script identifies the box as inbox.
+  Only inbox messages.
 - `--limit N`  
-  Limits results (implemented via `--sort "date DESC limit N"` where supported).
+  Newest N rows, applied to SMS and to MMS separately, so the combined output can hold up to 2N messages.
+- `--offset N`  
+  Skip the newest N rows (again per kind), for paging. Use it together with `--limit`; on its own it builds an `offset` clause with no `limit`, which the provider's SQLite rejects.
 - `--since-minutes N`  
-  Only include messages newer than N minutes.
+  Only messages from the last N minutes.
 - `--no-sms` / `--no-mms`  
-  Restrict to one kind.
+  Leave out one kind.
 - `--pretty`  
-  Pretty-prints JSON (indentation) instead of compact output.
+  Indented JSON instead of compact output.
 
-#### Attachments flags
+#### Attachment flags
 
 - `--include-attachments`  
-  Populate the `attachments` list for MMS records (queries `content://mms/part` for non-text parts).
+  Fill the `attachments` list for MMS records (the non-text parts in `content://mms/part`).
 - `--embed-attachments`  
-  Attempts to read each attachment’s `_data` file and base64-encode it into `attachments_embed`.
-  - This will likely fail due to sandbox/permission restrictions (you’ll still get `_data` paths).
-- `--max-embed-bytes N` *(default: 262144)*  
-  Maximum bytes to read per embedded attachment (prevents giant blobs).
+  Try to read each attachment's `_data` file on the device and base64-encode it into the attachment item. This often fails because of storage permissions; you still get the `_data` path.
+- `--embed-max-bytes N` *(default: 256000)*  
+  Maximum bytes read per embedded attachment.
 
-### Read Examples
+### Read examples
 
 Read everything (compact JSON):
 
 ```bash
-./read_sms.py --serial 192.168.1.67:40167
+./read_sms.py --serial <ADB_SERIAL>
 ```
 
-Inbox only, last 25 items, pretty:
+Inbox only, newest 25 of each kind, pretty:
 
 ```bash
-./read_sms.py --serial 192.168.1.67:40167 --inbox-only --limit 25 --pretty
+./read_sms.py --serial <ADB_SERIAL> --inbox-only --limit 25 --pretty
 ```
 
-Only MMS with attachment metadata:
+Only MMS, with attachment metadata:
 
 ```bash
-./read_sms.py --serial 192.168.1.67:40167 --no-sms --include-attachments --pretty
+./read_sms.py --serial <ADB_SERIAL> --no-sms --include-attachments --pretty
 ```
 
-Embed small attachments (base64) up to 128KB each:
+Embed small attachments (base64), up to 128 KB each:
 
 ```bash
-./read_sms.py --serial 192.168.1.67:40167 --no-sms --include-attachments --embed-attachments --max-embed-bytes 131072 --pretty
+./read_sms.py --serial <ADB_SERIAL> --no-sms --include-attachments --embed-attachments --embed-max-bytes 131072 --pretty
+```
+
+Check the newest message time (cheap polling):
+
+```bash
+./read_sms.py --serial <ADB_SERIAL> --latest-timestamp
 ```
 
 ---
 
-## Common troubleshooting
+## Troubleshooting
 
-### “adb: more than one device/emulator”
+### "adb: more than one device/emulator"
 
 Pass `--serial` (both scripts) so every ADB call uses `adb -s <serial> ...`.
 
-### `content query` shows “No result found”
+### `content query` shows "No result found"
 
-Some URIs differ across OEMs/Android versions. The scripts rely on:
+Some URIs differ across OEMs and Android versions. The scripts rely on:
 
 - `content://sms`
 - `content://mms`
@@ -200,13 +208,16 @@ Some URIs differ across OEMs/Android versions. The scripts rely on:
 - `content://mms-sms/conversations?simple=true`
 - `content://mms-sms/canonical-addresses`
 
-If any of those are blocked by your device build, MMS/SMS access may be incomplete.
+If any of those are blocked on your device build, SMS/MMS access may be incomplete.
 
-### Attachments don’t embed
+### Attachments don't embed
 
-Even when `_data` is present, reading it may be restricted. In that case you’ll still get:
+Even when `_data` is present, reading the file may be blocked. You still get:
 
-- MIME type (`ct`)
-- `_data` path on-device
+- the MIME type (`ct`)
+- the `_data` path on the device
+- `b64_error` explaining that nothing was read
 
-If the file is readable, embedding will appear under `attachments_embed`.
+### "Timed out waiting for Send button"
+
+The compose screen didn't show a Send button the script recognizes. Make sure Google Messages is the app handling `smsto:`, try `--dismiss-keyboard`, or raise `--launch-wait` / `--find-timeout`.
