@@ -63,7 +63,7 @@ This skill enables the agent to interact with an Android device via ADB to send 
 
 **Key Options**:
 
-* `--limit <N>`: Return only the last N messages.
+* `--limit <N>`: Return only the newest N messages of each kind (SMS and MMS are limited separately, so up to 2N total).
 * `--since-minutes <N>`: Return messages received in the last N minutes.
 * `--inbox-only`: Exclude sent messages, you should use this by default unless you're asked otherwise.
 * `--no-mms` or `--no-sms`: Filter by type, not likely required unless your human requests it.
